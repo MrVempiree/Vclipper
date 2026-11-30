@@ -26,14 +26,80 @@ function findHighlights(energy, clipSeconds = 15, maxClips = 5) {
 
 function formatTime(s) { return `${s.toFixed(1)}s`; }
 
+/* Pure helpers, exported for tests (node --test). The browser code below
+   calls these same functions, so the tests exercise the real logic. */
+
+const EXPORT_MIME_TYPE = "video/webm";
+const EXPORT_FILENAME = "vclipper-clip.webm";
+
+function computeRmsPerSecond(samples, sampleRate) {
+  // samples: array-like of PCM values in [-1, 1] (one AudioBuffer channel).
+  // Returns one RMS energy value per second of audio — the same math
+  // analyseAudio runs on decoded audio. No model involved: these are
+  // plain energy peaks, which is what the highlight suggestions rank.
+  if (!samples || !samples.length || !sampleRate || sampleRate <= 0) return [];
+  const perSecond = Math.floor(sampleRate);
+  const energy = [];
+  for (let i = 0; i < samples.length; i += perSecond) {
+    let sum = 0;
+    const end = Math.min(i + perSecond, samples.length);
+    for (let j = i; j < end; j++) sum += samples[j] * samples[j];
+    energy.push(Math.sqrt(sum / Math.max(1, end - i)));
+  }
+  return energy;
+}
+
+function clampClipRange(start, end, duration) {
+  // Clamp a clip window into [0, duration]; a reversed window is swapped.
+  // If clamping collapses the window to zero length, keep a 0.1s slice so
+  // the clip is never empty.
+  let s = Math.min(Math.max(start, 0), duration);
+  let e = Math.min(Math.max(end, 0), duration);
+  if (s > e) { const t = s; s = e; e = t; }
+  if (e <= s) {
+    e = Math.min(duration, s + 0.1);
+    if (e <= s) s = Math.max(0, e - 0.1);
+  }
+  return { start: s, end: e };
+}
+
+function computeCropRect(videoWidth, videoHeight, aspect) {
+  // Centre-crop rectangle for an aspect preset ("9:16", "16:9", "1:1",
+  // "4:5", "original"). Pure version of the browser cropRect().
+  const vw = videoWidth || 1280, vh = videoHeight || 720;
+  if (aspect === "original") return { sx: 0, sy: 0, sw: vw, sh: vh, w: vw, h: vh };
+  const [aw, ah] = aspect.split(":").map(Number);
+  const target = aw / ah, src = vw / vh;
+  let sw = vw, sh = vh;
+  if (src > target) sw = Math.round(vh * target); else sh = Math.round(vw / target);
+  return { sx: Math.round((vw - sw) / 2), sy: Math.round((vh - sh) / 2), sw, sh, w: sw, h: sh };
+}
+
+function computeExportSize(crop, rotate) {
+  // Export canvas size: a 90°/270° rotation swaps width and height.
+  const rotated = rotate === 90 || rotate === 270;
+  return { width: rotated ? crop.h : crop.w, height: rotated ? crop.w : crop.h };
+}
+
+function fadeAlpha(t, start, end, fadeIn, fadeOut) {
+  // Opacity of the frame at time t inside a clip [start, end], with
+  // optional 1s fades. Matches the export draw loop.
+  let alpha = 1;
+  const span = Math.max(0.1, end - start);
+  if (fadeIn) alpha = Math.min(alpha, (t - start) / Math.min(1, span));
+  if (fadeOut) alpha = Math.min(alpha, (end - t) / Math.min(1, span));
+  return Math.max(0, Math.min(1, alpha));
+}
+
 function parsePetCommand(text) {
   const t = String(text || "").toLowerCase().trim();
   if (!t) return { action: "none" };
   const nums = [...t.matchAll(/\d+(?:\.\d+)?/g)].map((m) => parseFloat(m[0]));
   if (/(export|download|save|bana do|banao)/.test(t) && /(clip|video|export|download)/.test(t)) return { action: "export" };
   if (/(highlight|best part|acha part|suggest)/.test(t)) return { action: "highlight" };
-  if (/(mute|awaz band|sound off)/.test(t)) return { action: "mute", value: true };
+  // Check unmute before mute: "unmute" contains "mute" as a substring.
   if (/(unmute|awaz on|sound on)/.test(t)) return { action: "mute", value: false };
+  if (/(mute|awaz band|sound off)/.test(t)) return { action: "mute", value: true };
   const captionMatch = t.match(/(?:caption|text|likho|likh do)\s*[:\-]?\s*(.+)/);
   if (captionMatch && captionMatch[1].trim()) return { action: "caption", value: captionMatch[1].trim() };
   if (/(speed|tez|slow|dheere)/.test(t) && nums.length) return { action: "speed", value: nums[0] };
@@ -56,7 +122,11 @@ function parsePetCommand(text) {
 
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { findHighlights, formatTime, parsePetCommand };
+  module.exports = {
+    findHighlights, formatTime, parsePetCommand,
+    computeRmsPerSecond, clampClipRange, computeCropRect,
+    computeExportSize, fadeAlpha, EXPORT_MIME_TYPE, EXPORT_FILENAME,
+  };
 }
 
 if (typeof document !== "undefined") {
@@ -74,14 +144,7 @@ if (typeof document !== "undefined") {
     video.style.transform = `rotate(${tf.rotate}deg) scaleX(${tf.flipH ? -1 : 1}) scaleY(${tf.flipV ? -1 : 1})`;
   }
   function cropRect() {
-    const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
-    const a = $("aspectSel").value;
-    if (a === "original") return { sx: 0, sy: 0, sw: vw, sh: vh, w: vw, h: vh };
-    const [aw, ah] = a.split(":").map(Number);
-    const target = aw / ah, src = vw / vh;
-    let sw = vw, sh = vh;
-    if (src > target) sw = Math.round(vh * target); else sh = Math.round(vw / target);
-    return { sx: Math.round((vw - sw) / 2), sy: Math.round((vh - sh) / 2), sw, sh, w: sw, h: sh };
+    return computeCropRect(video.videoWidth, video.videoHeight, $("aspectSel").value);
   }
 
   function setStatus(msg) { status.textContent = msg; }
@@ -109,15 +172,9 @@ if (typeof document !== "undefined") {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       const audio = await ctx.decodeAudioData(buf.slice(0));
       const ch = audio.getChannelData(0);
-      const perSecond = Math.floor(audio.sampleRate);
-      energy = [];
-      for (let i = 0; i < ch.length; i += perSecond) {
-        let sum = 0; const end = Math.min(i + perSecond, ch.length);
-        for (let j = i; j < end; j++) sum += ch[j] * ch[j];
-        energy.push(Math.sqrt(sum / Math.max(1, end - i)));
-      }
+      energy = computeRmsPerSecond(ch, audio.sampleRate);
       drawWaveform();
-      setStatus("Audio analysed. Use AI highlight suggestions or set your own trim.");
+      setStatus("Audio analysed. Use energy highlight suggestions or set your own trim.");
     } catch {
       energy = [];
       setStatus("Audio analysis unavailable for this file; manual trim still works.");
@@ -140,7 +197,7 @@ if (typeof document !== "undefined") {
   function clipRange() {
     const start = (parseFloat($("startRange").value) / 100) * duration;
     const end = (parseFloat($("endRange").value) / 100) * duration;
-    return { start: Math.min(start, end), end: Math.max(start, end) };
+    return clampClipRange(start, end, duration);
   }
   function syncLabels() {
     const { start, end } = clipRange();
@@ -218,22 +275,22 @@ if (typeof document !== "undefined") {
     if (!video.src) { setStatus("Open a video first."); return; }
     const { start, end } = clipRange();
     const r0 = cropRect();
-    const rotated = tf.rotate === 90 || tf.rotate === 270;
+    const size = computeExportSize(r0, tf.rotate);
     const canvas = document.createElement("canvas");
-    canvas.width = rotated ? r0.h : r0.w; canvas.height = rotated ? r0.w : r0.h;
+    canvas.width = size.width; canvas.height = size.height;
     const g = canvas.getContext("2d");
     const stream = canvas.captureStream(30);
     if (!$("muteCheck").checked && video.captureStream) {
       try { video.captureStream().getAudioTracks().forEach((t) => stream.addTrack(t)); } catch { /* video-only export */ }
     }
-    const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+    const rec = new MediaRecorder(stream, { mimeType: EXPORT_MIME_TYPE });
     const chunks = [];
     rec.ondataavailable = (e) => chunks.push(e.data);
     rec.onstop = () => {
-      const url = URL.createObjectURL(new Blob(chunks, { type: "video/webm" }));
+      const url = URL.createObjectURL(new Blob(chunks, { type: EXPORT_MIME_TYPE }));
       const a = document.createElement("a");
-      a.href = url; a.download = "vclipper-clip.webm"; a.click();
-      setStatus("Clip exported as vclipper-clip.webm");
+      a.href = url; a.download = EXPORT_FILENAME; a.click();
+      setStatus(`Clip exported as ${EXPORT_FILENAME}`);
     };
     setStatus("Exporting… keep this tab in focus.");
     video.currentTime = start;
@@ -244,11 +301,8 @@ if (typeof document !== "undefined") {
       const r = cropRect();
       g.save();
       g.filter = currentFilter();
-      const t = video.currentTime, span = Math.max(0.1, end - start);
-      let alpha = 1;
-      if ($("fadeInCheck").checked) alpha = Math.min(alpha, (t - start) / Math.min(1, span));
-      if ($("fadeOutCheck").checked) alpha = Math.min(alpha, (end - t) / Math.min(1, span));
-      g.globalAlpha = Math.max(0, Math.min(1, alpha));
+      const t = video.currentTime;
+      g.globalAlpha = fadeAlpha(t, start, end, $("fadeInCheck").checked, $("fadeOutCheck").checked);
       g.translate(canvas.width / 2, canvas.height / 2);
       g.rotate((tf.rotate * Math.PI) / 180);
       g.scale(tf.flipH ? -1 : 1, tf.flipV ? -1 : 1);
