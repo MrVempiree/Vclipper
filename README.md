@@ -44,7 +44,7 @@ npx serve .
 ## Tests
 
 ```bash
-node --test
+npm test   # same as: node --test
 ```
 
 Tests cover highlight detection (per-second RMS energy analysis), clip
@@ -52,6 +52,12 @@ boundary clamping, crop/export geometry, fade curves, the pet command
 parser, and time formatting. The MediaRecorder export itself only runs in
 a browser, so the export path is tested through its pure geometry/fade
 helpers and the exported WebM contract constants — not end to end.
+
+Highlight windows are scored only at full length (15s by default), so a
+short loud tail cannot outrank a full window; a recording shorter than one
+window returns that single window. The AI-titles request checks the HTTP
+status before parsing the response, so a 401/429/500 surfaces as the
+status instead of a misleading "No titles returned."
 
 ## License
 

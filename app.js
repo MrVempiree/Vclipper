@@ -7,12 +7,19 @@
 function findHighlights(energy, clipSeconds = 15, maxClips = 5) {
   // energy: array of per-second RMS values. Returns ranked clip windows.
   if (!energy.length) return [];
+  // Only full-length windows are scored. A short tail window (say 2 loud
+  // seconds at the end of the recording) used to score the same mean as
+  // a full 15s window, so the tail always beat equally loud full windows.
+  // When the whole recording is shorter than one window, that single
+  // window is scored as-is.
+  const starts = energy.length <= clipSeconds
+    ? [0]
+    : Array.from({ length: energy.length - clipSeconds + 1 }, (_, i) => i);
   const windows = [];
-  for (let start = 0; start < energy.length; start += 1) {
+  for (const start of starts) {
     const slice = energy.slice(start, start + clipSeconds);
-    if (!slice.length) break;
     const score = slice.reduce((a, b) => a + b, 0) / slice.length;
-    windows.push({ start, end: Math.min(start + clipSeconds, energy.length), score });
+    windows.push({ start, end: start + slice.length, score });
   }
   windows.sort((a, b) => b.score - a.score);
   const picked = [];
@@ -347,6 +354,12 @@ if (typeof document !== "undefined") {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({ model, messages: [{ role: "user", content: `Give one short catchy title per clip window (seconds): ${clips.map((c) => `${c.start}-${c.end}`).join(", ")}. Reply as a numbered list only.` }] }),
       });
+      // A 401/429/500 is not JSON with choices: check the status before
+      // parsing, so the failure surfaces as the HTTP status instead of
+      // a confusing "No titles returned."
+      if (!res.ok) {
+        throw new Error(`AI endpoint returned HTTP ${res.status}.`);
+      }
       const data = await res.json();
       const text = data.choices?.[0]?.message?.content || "No titles returned.";
       setStatus(text.split("\n").slice(0, 5).join(" · "));

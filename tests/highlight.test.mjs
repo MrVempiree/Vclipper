@@ -22,6 +22,39 @@ test("windows never overlap", () => {
   for (let i = 1; i < clips.length; i++) assert.ok(clips[i].start >= clips[i - 1].end);
 });
 
+test("a short loud tail no longer outranks full windows", () => {
+  // 15s of middling energy (0.5), then a 2s loud tail (0.9). Before the
+  // fix the 2s tail window scored a mean of 0.9 — the same as a full loud
+  // window — and was picked first. Now only full 15s windows are scored,
+  // so every clip is 15s long and the best window is the full one that
+  // contains the tail (start 2), not a 2s clip starting at 15.
+  const energy = [...Array(15).fill(0.5), 0.9, 0.9];
+  const clips = findHighlights(energy, 15, 5);
+  assert.ok(clips.length >= 1);
+  for (const clip of clips) assert.equal(clip.end - clip.start, 15);
+  assert.equal(clips[0].start, 2);
+  assert.ok(!clips.some((c) => c.start === 15));
+});
+
+test("a recording shorter than one window returns that single window", () => {
+  const clips = findHighlights([0.9, 0.8, 0.7], 15, 5);
+  assert.equal(clips.length, 1);
+  assert.deepEqual(
+    { start: clips[0].start, end: clips[0].end },
+    { start: 0, end: 3 },
+  );
+  assert.ok(Math.abs(clips[0].score - 0.8) < 1e-9);
+});
+
+test("package.json exists with an npm test script", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf-8"));
+  assert.equal(pkg.scripts.test, "node --test");
+  // app.js is CommonJS (module.exports, tests use createRequire), so the
+  // package must NOT declare "type": "module".
+  assert.equal(pkg.type, undefined);
+});
+
 test("formatTime renders one decimal", () => {
   assert.equal(formatTime(12.34), "12.3s");
 });

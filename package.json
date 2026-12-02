@@ -1,0 +1,1 @@
+{"author":"Lavish Gangwar","description":"Local-first, browser-based video clipper and editor with highlight detection.","license":"MIT","name":"vclipper","private":true,"scripts":{"check":"node --check app.js","test":"node --test"},"version":"1.0.0"}
